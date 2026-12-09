@@ -34,7 +34,7 @@
   </div>
   <div id="sens" style="font-size:14px;color:#a9bbd8"></div>
   <div id="err"></div>
-  <p style="font-size:12px;color:#8dff6b">Versão 4 · centralização automática</p>
+  <p style="font-size:12px;color:#8dff6b">Versão 5 · câmeras simétricas</p>
   <p style="font-size:12px">Dica: toque duas vezes na tela para recentralizar a visão.</p>
 </div>
 <div id="rotate">Gire o celular para o modo paisagem</div>
@@ -58,6 +58,7 @@ scene.fog=new THREE.FogExp2(0x05070f,0.018);
 const camera=new THREE.PerspectiveCamera(75,1,0.05,300);
 camera.position.set(0,1.6,0);
 scene.add(camera);
+const eyeL=new THREE.PerspectiveCamera(90,1,0.05,300),eyeR=new THREE.PerspectiveCamera(90,1,0.05,300);
 const stereoCam=new THREE.StereoCamera();
 stereoCam.aspect=0.5;
 stereoCam.eyeSep=0.064;
@@ -446,9 +447,14 @@ function render(){
     const xL=Math.floor((W/2-s)/2), xR=Math.floor(W/2+(W/2-s)/2);
     camera.fov=90;camera.aspect=1;camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
-    stereoCam.aspect=1;stereoCam.update(camera);
+    const IPD=0.064;
+    [eyeL,eyeR].forEach((ec,i)=>{
+      ec.fov=90;ec.aspect=1;ec.updateProjectionMatrix();
+      ec.position.copy(camera.position);ec.quaternion.copy(camera.quaternion);
+      ec.translateX(i===0?-IPD/2:IPD/2);ec.updateMatrixWorld(true);
+    });
     renderer.setRenderTarget(null);renderer.setViewport(0,0,W,H);renderer.clear();
-    [[stereoCam.cameraL,xL],[stereoCam.cameraR,xR]].forEach(([cam,x])=>{
+    [[eyeL,xL],[eyeR,xR]].forEach(([cam,x])=>{
       renderer.setRenderTarget(rt);renderer.setViewport(0,0,EYE_RES,EYE_RES);renderer.clear();
       renderer.render(scene,cam);
       renderer.setRenderTarget(null);renderer.setViewport(x,y,s,s);
