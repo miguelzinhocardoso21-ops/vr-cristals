@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Cristais VR</title>
+<style>
+  :root{--bg:#05070f;--fg:#e8f1ff;--acc:#4de1ff;--acc2:#ff5ec8}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas{display:block;position:fixed;inset:0;width:100%;height:100%}
+  #intro{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:radial-gradient(circle at 50% 40%,#10234a 0%,var(--bg) 70%);z-index:5}
+  #intro h1{margin:0;font-size:clamp(28px,7vw,54px);letter-spacing:.14em;font-weight:800;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  #intro p{margin:0;max-width:34em;line-height:1.5;color:#a9bbd8;font-size:15px}
+  .btns{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+  button{font:inherit;font-weight:700;border:0;border-radius:999px;padding:14px 28px;font-size:17px;cursor:pointer;color:#02101a;background:var(--acc)}
+  button.alt{background:transparent;color:var(--fg);border:1.5px solid #3b4d73}
+  #err{color:#ff9aa8;font-size:14px;min-height:1.2em}
+  #hint{position:fixed;left:0;right:0;bottom:calc(10px + env(safe-area-inset-bottom,0px));text-align:center;font-size:12px;color:#6f84a8;z-index:4;pointer-events:none}
+  #rotate{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(5,7,15,.94);z-index:9;text-align:center;font-size:20px;padding:30px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="intro">
+  <h1>CRISTAIS VR</h1>
+  <p>Coloque o celular no VR BOX e olhe fixamente para cada cristal para coletá-lo. Sem controle e sem botão: só o olhar.</p>
+  <div class="btns">
+    <button id="go">Entrar no modo VR</button>
+    <button id="mono" class="alt">Visualizar sem óculos</button>
+  </div>
+  <div id="sens" style="font-size:14px;color:#a9bbd8"></div>
+  <div id="err"></div>
+  <p style="font-size:12px">Dica: toque duas vezes na tela para recentralizar a visão.</p>
+</div>
+<div id="rotate">Gire o celular para o modo paisagem</div>
+<div id="hint"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+'use strict';
+if(!window.THREE){document.getElementById('err').textContent='Não foi possível carregar o Three.js. Conecte-se à internet e recarregue.';return;}
+
+const DWELL=1.4;          // segundos olhando para coletar
+const GAME_TIME=60;       // segundos por partida
+const CRYSTALS=7;         // cristais simultâneos
+const canvas=document.getElementById('c');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x05070f);
+scene.fog=new THREE.FogExp2(0x05070f,0.018);
+const camera=new THREE.PerspectiveCamera(75,1,0.05,300);
+camera.position.set(0,1.6,0);
+scene.add(camera);
+const stereoCam=new THREE.StereoCamera();
+stereoCam.aspect=0.5;
+stereoCam.eyeSep=0.064;
+
+let stereo=true, running=false;
+
+/* ---------- ambiente ---------- */
+scene.add(new THREE.AmbientLight(0x6677aa,0.8));
+const sun=new THREE.PointLight(0xffffff,1.2,80);sun.position.set(5,10,5);scene.add(sun);
+
+// estrelas
+(function(){
+  const n=1800,pos=new Float32Array(n*3);
+  for(let i=0;i<n;i++){
+    const r=90+Math.random()*60,t=Math.random()*Math.PI*2,p=Math.acos(2*Math.random()-1);
+    pos[i*3]=r*Math.sin(p)*Math.cos(t);pos[i*3+1]=r*Math.cos(p);pos[i*3+2]=r*Math.sin(p)*Math.sin(t);
+  }
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  scene.add(new THREE.Points(g,new THREE.PointsMaterial({color:0xffffff,size:0.9,sizeAttenuation:false,fog:false})));
+})();
+
+// piso em grade
+const grid=new THREE.GridHelper(120,60,0x2a6a9a,0x14284a);grid.position.y=0;scene.add(grid);
+
+// rochas flutuantes
+const rocks=[];
+for(let i=0;i<22;i++){
+  const m=new THREE.Mesh(new THREE.IcosahedronGeometry(0.6+Math.random()*1.6,0),
+    new THREE.MeshStandardMaterial({color:0x2b3a5c,roughness:.9,flatShading:true}));
+  const a=Math.random()*Math.PI*2,d=12+Math.random()*30;
+  m.position.set(Math.cos(a)*d,1+Math.random()*14,Math.sin(a)*d);
+  m.userData.spin=(Math.random()-.5)*.3;
+  scene.add(m);rocks.push(m);
+}
+
+/* ---------- utilidades de texto em canvas ---------- */
+function makePanel(w,h,draw){
+  const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+  const ctx=cv.getContext('2d');
+  const tex=new THREE.CanvasTexture(cv);
+  const draw2=(...a)=>{ctx.clearRect(0,0,w,h);draw(ctx,w,h,...a);tex.needsUpdate=true;};
+  return {cv,ctx,tex,redraw:draw2};
+}
+function roundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+
+/* ---------- HUD preso à cabeça ---------- */
+const hud=makePanel(512,128,(ctx,w,h,score,time)=>{
+  ctx.fillStyle='rgba(5,10,25,.55)';roundRect(ctx,4,4,w-8,h-8,28);ctx.fill();
+  ctx.fillStyle='#4de1ff';ctx.font='700 54px system-ui,sans-serif';ctx.textAlign='left';ctx.textBaseline='middle';
+  ctx.fillText('◆ '+score,36,h/2+3);
+  ctx.fillStyle='#ff5ec8';ctx.textAlign='right';
+  ctx.fillText(time+'s',w-36,h/2+3);
+});
+const hudMesh=new THREE.Mesh(new THREE.PlaneGeometry(0.9,0.225),
+  new THREE.MeshBasicMaterial({map:hud.tex,transparent:true,depthTest:false,fog:false}));
+hudMesh.position.set(0,0.62,-2);hudMesh.renderOrder=998;camera.add(hudMesh);
+hudMesh.visible=false;
+
+/* ---------- mira (reticle) ---------- */
+const retC=makePanel(128,128,(ctx,w,h,p)=>{
+  p=p||0;
+  ctx.lineWidth=10;ctx.strokeStyle='rgba(255,255,255,.35)';
+  ctx.beginPath();ctx.arc(64,64,44,0,Math.PI*2);ctx.stroke();
+  if(p>0){ctx.strokeStyle='#4de1ff';ctx.beginPath();ctx.arc(64,64,44,-Math.PI/2,-Math.PI/2+Math.PI*2*p);ctx.stroke();}
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(64,64,6,0,Math.PI*2);ctx.fill();
+});
+const reticle=new THREE.Mesh(new THREE.PlaneGeometry(0.1,0.1),
+  new THREE.MeshBasicMaterial({map:retC.tex,transparent:true,depthTest:false,fog:false}));
+reticle.position.set(0,0,-1.5);reticle.renderOrder=999;camera.add(reticle);
+retC.redraw(0);
+
+/* ---------- painéis 3D com botões de olhar ---------- */
+function makeButtonPanel(title,lines,btnLabel){
+  const grp=new THREE.Group();
+  const info=makePanel(1024,512,(ctx,w,h)=>{
+    ctx.fillStyle='rgba(8,16,40,.82)';roundRect(ctx,6,6,w-12,h-12,48);ctx.fill();
+    ctx.strokeStyle='#4de1ff';ctx.lineWidth=4;ctx.stroke();
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillStyle='#4de1ff';ctx.font='800 88px system-ui,sans-serif';ctx.fillText(title,w/2,110);
+    ctx.fillStyle='#d6e4ff';ctx.font='500 44px system-ui,sans-serif';
+    lines.forEach((l,i)=>ctx.fillText(l,w/2,230+i*62));
+  });
+  info.redraw();
+  const pm=new THREE.Mesh(new THREE.PlaneGeometry(3.2,1.6),new THREE.MeshBasicMaterial({map:info.tex,transparent:true,fog:false}));
+  pm.position.y=0.5;grp.add(pm);
+  const btn=makePanel(512,160,(ctx,w,h,p)=>{
+    p=p||0;
+    ctx.fillStyle='#0b1c3a';roundRect(ctx,6,6,w-12,h-12,70);ctx.fill();
+    ctx.fillStyle='rgba(77,225,255,.55)';
+    ctx.save();roundRect(ctx,6,6,w-12,h-12,70);ctx.clip();ctx.fillRect(6,6,(w-12)*p,h-12);ctx.restore();
+    ctx.strokeStyle='#4de1ff';ctx.lineWidth=6;roundRect(ctx,6,6,w-12,h-12,70);ctx.stroke();
+    ctx.fillStyle='#fff';ctx.font='800 64px system-ui,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(btnLabel,w/2,h/2+4);
+  });
+  btn.redraw(0);
+  const bm=new THREE.Mesh(new THREE.PlaneGeometry(1.4,0.44),new THREE.MeshBasicMaterial({map:btn.tex,transparent:true,fog:false}));
+  bm.position.set(0,-0.62,0.02);grp.add(bm);
+  bm.userData={kind:'button',btn};
+  grp.userData={info,pm,bm};
+  return grp;
+}
+const startPanel=makeButtonPanel('CRISTAIS VR',['Olhe para os cristais para coletá-los.','Mantenha o olhar fixo até o anel fechar.',`Você tem ${GAME_TIME} segundos.`],'INICIAR');
+const endPanel=makeButtonPanel('FIM DE JOGO',['','',''],'JOGAR DE NOVO');
+// os painéis ficam diante da direção inicial (-z), a altura dos olhos
+[startPanel,endPanel].forEach(p=>{p.position.set(0,1.6,-3.2);scene.add(p);});
+endPanel.visible=false;
+
+// redesenha o painel final com o placar
+function setEndPanel(score,best){
+  const ud=endPanel.userData;
+  const cv=ud.info.cv,ctx=cv.getContext('2d'),w=cv.width,h=cv.height;
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle='rgba(8,16,40,.82)';roundRect(ctx,6,6,w-12,h-12,48);ctx.fill();
+  ctx.strokeStyle='#ff5ec8';ctx.lineWidth=4;ctx.stroke();
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillStyle='#ff5ec8';ctx.font='800 84px system-ui,sans-serif';ctx.fillText('FIM DE JOGO',w/2,100);
+  ctx.fillStyle='#fff';ctx.font='800 120px system-ui,sans-serif';ctx.fillText('◆ '+score,w/2,250);
+  ctx.fillStyle='#a9bbd8';ctx.font='500 44px system-ui,sans-serif';ctx.fillText('Recorde: '+best,w/2,370);
+  ud.info.tex.needsUpdate=true;
+}
+
+/* ---------- cristais ---------- */
+const palette=[0x4de1ff,0xff5ec8,0xffd35e,0x8dff6b,0xb08cff];
+const crystals=[];
+const crystalGeo=new THREE.OctahedronGeometry(0.45,0);
+function spawnCrystal(c){
+  const a=Math.random()*Math.PI*2, d=4+Math.random()*7, y=0.8+Math.random()*4.2;
+  c.position.set(Math.cos(a)*d,y,Math.sin(a)*d);
+  c.userData.base=y;c.userData.phase=Math.random()*6;c.userData.dwell=0;c.scale.setScalar(1);
+  const col=palette[(Math.random()*palette.length)|0];
+  c.material.color.setHex(col);c.material.emissive.setHex(col);
+}
+for(let i=0;i<CRYSTALS;i++){
+  const m=new THREE.Mesh(crystalGeo,new THREE.MeshStandardMaterial({emissiveIntensity:.8,roughness:.2,metalness:.3,flatShading:true}));
+  m.userData={kind:'crystal'};
+  m.visible=false;scene.add(m);crystals.push(m);
+}
+
+/* ---------- partículas de coleta ---------- */
+const bursts=[];
+function burst(pos,color){
+  const n=26,p=new Float32Array(n*3),v=[];
+  for(let i=0;i<n;i++){p[i*3]=pos.x;p[i*3+1]=pos.y;p[i*3+2]=pos.z;
+    v.push(new THREE.Vector3(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize().multiplyScalar(1.5+Math.random()*2));}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(p,3));
+  const pts=new THREE.Points(g,new THREE.PointsMaterial({color,size:0.12,transparent:true,opacity:1}));
+  scene.add(pts);bursts.push({pts,v,life:0.8});
+}
+
+/* ---------- som ---------- */
+let audio=null;
+function beep(freq,dur,type){
+  try{
+    audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+    const o=audio.createOscillator(),g=audio.createGain();
+    o.type=type||'sine';o.frequency.value=freq;
+    g.gain.setValueAtTime(.18,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+dur);
+    o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+dur);
+  }catch(e){}
+}
+
+/* ---------- orientação do aparelho ---------- */
+const zee=new THREE.Vector3(0,0,1),euler=new THREE.Euler(),q0=new THREE.Quaternion(),q1=new THREE.Quaternion(-Math.sqrt(.5),0,0,Math.sqrt(.5));
+const devQ=new THREE.Quaternion(),yawQ=new THREE.Quaternion(),yAxis=new THREE.Vector3(0,1,0);
+let gyro=null,yawOffset=null,gyroActive=false;
+let dragYaw=0,dragPitch=0;
+
+function onOrient(e){
+  if(e.alpha==null)return;
+  gyro={a:e.alpha,b:e.beta,g:e.gamma};
+  gyroActive=true;
+}
+function screenAngle(){
+  return (screen.orientation&&typeof screen.orientation.angle==='number'?screen.orientation.angle:(window.orientation||0))*Math.PI/180;
+}
+let evSrc=null,sensorQ=null,sensorObj=null;
+const qFix=new THREE.Quaternion(-Math.sqrt(.5),0,0,Math.sqrt(.5));
+function startGenericSensor(){
+  if(sensorObj||gyroActive||!('RelativeOrientationSensor' in window))return;
+  try{
+    const sn=new RelativeOrientationSensor({frequency:60,referenceFrame:'screen'});
+    sn.addEventListener('reading',()=>{const q=sn.quaternion;if(!q)return;sensorQ=sensorQ||new THREE.Quaternion();sensorQ.set(q[0],q[1],q[2],q[3]);gyroActive=true;});
+    sn.addEventListener('error',()=>{});
+    sn.start();sensorObj=sn;
+  }catch(e){}
+}
+function mk(src){return e=>{if(evSrc&&evSrc!==src)return;if(e.alpha==null)return;evSrc=src;gyro={a:e.alpha,b:e.beta,g:e.gamma};gyroActive=true;};}
+let attached=false;
+function attachOrient(){
+  if(attached)return;attached=true;
+  window.addEventListener('deviceorientation',mk('rel'),true);
+  window.addEventListener('deviceorientationabsolute',mk('abs'),true);
+}
+async function startSensors(){
+  const D=window.DeviceOrientationEvent;
+  let denied=false;
+  if(D&&typeof D.requestPermission==='function'){
+    try{denied=(await D.requestPermission())!=='granted';}catch(e){denied=true;}
+  }
+  // registra mesmo se a permissão parecer negada: alguns navegadores Android respondem assim e enviam os dados mesmo assim
+  attachOrient();
+  setTimeout(startGenericSensor,1200);
+  return denied;
+}
+function recenter(){
+  yawOffset=null;dragYaw=0;dragPitch=0;
+}
+function updateCameraFromDevice(){
+  if(gyroActive&&(gyro||sensorQ)){
+    if(sensorQ&&!gyro){devQ.copy(qFix).multiply(sensorQ);}
+    else{
+    const d=THREE.MathUtils.degToRad;
+    euler.set(d(gyro.b),d(gyro.a),-d(gyro.g),'YXZ');
+    devQ.setFromEuler(euler);
+    devQ.multiply(q1);
+    devQ.multiply(q0.setFromAxisAngle(zee,-screenAngle()));
+    }
+    if(yawOffset===null){
+      // yaw atual do aparelho vira a direção "frente"
+      const f=new THREE.Vector3(0,0,-1).applyQuaternion(devQ);
+      yawOffset=Math.atan2(-f.x,-f.z);
+    }
+    yawQ.setFromAxisAngle(yAxis,-yawOffset);
+    camera.quaternion.copy(yawQ).multiply(devQ);
+  }else{
+    euler.set(dragPitch,dragYaw,0,'YXZ');
+    camera.quaternion.setFromEuler(euler);
+  }
+}
+
+/* arrastar (modo sem sensor / desktop) e toque duplo para recentralizar */
+let dragging=false,lx=0,ly=0,lastTap=0;
+canvas.addEventListener('pointerdown',e=>{
+  dragging=true;lx=e.clientX;ly=e.clientY;
+  const now=performance.now();
+  if(now-lastTap<350){recenter();}
+  lastTap=now;
+});
+window.addEventListener('pointerup',()=>dragging=false);
+window.addEventListener('pointermove',e=>{
+  if(!dragging||gyroActive)return;
+  dragYaw+=(e.clientX-lx)*0.005;
+  dragPitch=Math.max(-1.4,Math.min(1.4,dragPitch+(e.clientY-ly)*0.005));
+  lx=e.clientX;ly=e.clientY;
+});
+window.addEventListener('keydown',e=>{
+  if(e.key==='v'||e.key==='V')stereo=!stereo,resize();
+  if(e.key==='r'||e.key==='R')recenter();
+});
+
+/* ---------- lógica do jogo ---------- */
+let state='menu'; // menu | play | end
+let score=0,timeLeft=GAME_TIME,best=0;
+try{best=+localStorage.getItem('cristaisBest')||0;}catch(e){}
+const ray=new THREE.Raycaster();
+let gazeTarget=null,gazeT=0;
+
+function startGame(){
+  state='play';score=0;timeLeft=GAME_TIME;
+  startPanel.visible=false;endPanel.visible=false;hudMesh.visible=true;
+  crystals.forEach(c=>{spawnCrystal(c);c.visible=true;});
+  hud.redraw(score,Math.ceil(timeLeft));
+  beep(520,.15);setTimeout(()=>beep(780,.2),120);
+}
+function endGame(){
+  state='end';
+  crystals.forEach(c=>c.visible=false);
+  hudMesh.visible=false;
+  if(score>best){best=score;try{localStorage.setItem('cristaisBest',best);}catch(e){}}
+  setEndPanel(score,best);
+  // coloca o painel na direção em que o jogador está olhando
+  const dir=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);dir.y=0;dir.normalize();
+  endPanel.position.set(dir.x*3.2,1.6,dir.z*3.2);
+  endPanel.lookAt(camera.position.x,1.6,camera.position.z);
+  endPanel.userData.bm.userData.btn.redraw(0);
+  endPanel.visible=true;
+  beep(400,.25);setTimeout(()=>beep(300,.35),200);
+}
+function activate(obj){
+  if(obj.userData.kind==='crystal'){
+    score++;burst(obj.position.clone(),obj.material.color.getHex());
+    beep(660+Math.random()*400,.18,'triangle');
+    spawnCrystal(obj);
+    hud.redraw(score,Math.ceil(timeLeft));
+  }else if(obj.userData.kind==='button'){
+    beep(600,.12);
+    startGame();
+  }
+}
+function gazeCandidates(){
+  if(state==='play')return crystals;
+  if(state==='menu')return [startPanel.userData.bm];
+  return [endPanel.userData.bm];
+}
+
+/* ---------- loop ---------- */
+const clock=new THREE.Clock();
+const tmpV=new THREE.Vector3();
+function frame(){
+  requestAnimationFrame(frame);
+  if(!running)return;
+  const dt=Math.min(clock.getDelta(),0.05),t=clock.elapsedTime;
+  updateCameraFromDevice();
+  camera.updateMatrixWorld(true);
+
+  rocks.forEach(r=>{r.rotation.y+=r.userData.spin*dt;r.rotation.x+=r.userData.spin*dt*.6;});
+  crystals.forEach(c=>{
+    if(!c.visible)return;
+    c.rotation.y+=dt*1.2;
+    c.position.y=c.userData.base+Math.sin(t*1.4+c.userData.phase)*0.25;
+  });
+
+  // olhar
+  camera.getWorldPosition(tmpV);
+  ray.set(tmpV,new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion));
+  const hits=ray.intersectObjects(gazeCandidates(),false);
+  const hit=hits.length?hits[0].object:null;
+  if(hit!==gazeTarget){
+    if(gazeTarget&&gazeTarget.userData.kind==='crystal')gazeTarget.scale.setScalar(1);
+    if(gazeTarget&&gazeTarget.userData.kind==='button')gazeTarget.userData.btn.redraw(0);
+    gazeTarget=hit;gazeT=0;
+  }
+  if(gazeTarget){
+    gazeT+=dt;
+    const p=Math.min(gazeT/DWELL,1);
+    retC.redraw(p);
+    if(gazeTarget.userData.kind==='crystal')gazeTarget.scale.setScalar(1+p*0.5);
+    else gazeTarget.userData.btn.redraw(p);
+    if(p>=1){const o=gazeTarget;gazeTarget=null;gazeT=0;retC.redraw(0);activate(o);}
+  }else if(gazeT!==0){gazeT=0;retC.redraw(0);}
+
+  // tempo
+  if(state==='play'){
+    const prev=Math.ceil(timeLeft);
+    timeLeft-=dt;
+    if(Math.ceil(timeLeft)!==prev)hud.redraw(score,Math.max(0,Math.ceil(timeLeft)));
+    if(timeLeft<=0)endGame();
+  }
+
+  // partículas
+  for(let i=bursts.length-1;i>=0;i--){
+    const b=bursts[i];b.life-=dt;
+    const pa=b.pts.geometry.attributes.position;
+    for(let k=0;k<b.v.length;k++){
+      pa.array[k*3]+=b.v[k].x*dt;pa.array[k*3+1]+=b.v[k].y*dt;pa.array[k*3+2]+=b.v[k].z*dt;
+    }
+    pa.needsUpdate=true;b.pts.material.opacity=Math.max(b.life/0.8,0);
+    if(b.life<=0){scene.remove(b.pts);b.pts.geometry.dispose();b.pts.material.dispose();bursts.splice(i,1);}
+  }
+
+  render();
+}
+/* ---- pós-processamento: lente do VR BOX (distorção em barril + máscara arredondada) ---- */
+const EYE_RES=1024;
+const rt=new THREE.WebGLRenderTarget(EYE_RES,EYE_RES,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});
+const lensMat=new THREE.ShaderMaterial({
+  uniforms:{tex:{value:rt.texture},k1:{value:0.22},k2:{value:0.12}},
+  vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader:'uniform sampler2D tex;uniform float k1,k2;varying vec2 vUv;'+
+    'void main(){vec2 c=(vUv-.5)*2.;float r2=dot(c,c);float f=1.+k1*r2+k2*r2*r2;float s=1./(1.+k1+k2);'+
+    'vec2 p=c*f*s;if(abs(p.x)>1.||abs(p.y)>1.){gl_FragColor=vec4(0.,0.,0.,1.);return;}'+
+    'float e=smoothstep(1.,.97,max(abs(p.x),abs(p.y)));gl_FragColor=vec4(texture2D(tex,p*.5+.5).rgb*e,1.);}',
+  depthTest:false,depthWrite:false
+});
+const lensScene=new THREE.Scene();
+lensScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),lensMat));
+const lensCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+renderer.autoClear=false;
+renderer.setClearColor(0x000000,1);
+
+function render(){
+  const W=window.innerWidth,H=window.innerHeight;
+  renderer.setScissorTest(false);
+  if(stereo){
+    // cada olho é um quadrado centralizado na sua metade da tela, sobre fundo preto
+    const s=Math.floor(Math.min(W/2,H)*0.96);
+    const y=Math.floor((H-s)/2);
+    const xL=Math.floor((W/2-s)/2), xR=Math.floor(W/2+(W/2-s)/2);
+    camera.fov=90;camera.aspect=1;camera.updateProjectionMatrix();
+    camera.updateMatrixWorld(true);
+    stereoCam.aspect=1;stereoCam.update(camera);
+    renderer.setRenderTarget(null);renderer.setViewport(0,0,W,H);renderer.clear();
+    [[stereoCam.cameraL,xL],[stereoCam.cameraR,xR]].forEach(([cam,x])=>{
+      renderer.setRenderTarget(rt);renderer.setViewport(0,0,EYE_RES,EYE_RES);renderer.clear();
+      renderer.render(scene,cam);
+      renderer.setRenderTarget(null);renderer.setViewport(x,y,s,s);
+      renderer.render(lensScene,lensCam);
+    });
+  }else{
+    camera.fov=75;camera.aspect=W/H;camera.updateProjectionMatrix();
+    renderer.setRenderTarget(null);renderer.setViewport(0,0,W,H);renderer.clear();
+    renderer.render(scene,camera);
+  }
+}
+function resize(){
+  renderer.setSize(window.innerWidth,window.innerHeight,false);
+  canvas.style.width='100%';canvas.style.height='100%';
+  checkOrientation();
+}
+function checkOrientation(){
+  const portrait=window.innerHeight>window.innerWidth;
+  document.getElementById('rotate').style.display=(running&&stereo&&portrait)?'flex':'none';
+}
+window.addEventListener('resize',resize);
+window.addEventListener('orientationchange',()=>setTimeout(resize,200));
+
+/* ---------- entrada ---------- */
+const errEl=document.getElementById('err');
+async function enter(wantStereo){
+  errEl.textContent='';
+  stereo=wantStereo;
+  try{
+    if(wantStereo){
+      try{await startSensors();}catch(e){}
+      try{await document.documentElement.requestFullscreen({navigationUI:'hide'});}catch(e){}
+      try{await screen.orientation.lock('landscape');}catch(e){}
+      try{if(navigator.wakeLock)await navigator.wakeLock.request('screen');}catch(e){}
+    }else{
+      try{await startSensors();}catch(e){}
+    }
+    beep(1,.01); // desbloqueia o áudio
+  }catch(e){}
+  document.getElementById('intro').style.display='none';
+  document.getElementById('hint').textContent=wantStereo?'':'Arraste para olhar · V alterna VR · R recentraliza';
+  running=true;resize();clock.start();
+  setTimeout(()=>{if(!gyroActive){const h=document.getElementById('hint');h.textContent='Sensor de movimento indisponível: arraste o dedo para olhar. Abra o arquivo direto no Chrome e permita "Sensores de movimento" em Configurações do site.';}},2500);
+}
+document.getElementById('go').addEventListener('click',()=>enter(true));
+document.getElementById('mono').addEventListener('click',()=>enter(false));
+
+resize();
+frame();
+(function(){
+  const D=window.DeviceOrientationEvent;
+  if(!(D&&typeof D.requestPermission==='function')){attachOrient();setTimeout(startGenericSensor,1200);}
+  const el=document.getElementById('sens');
+  function upd(){
+    const sec=window.isSecureContext;
+    if(gyroActive){el.style.color='#8dff6b';el.textContent='Sensor de movimento: funcionando ✓';}
+    else if(!sec){el.style.color='#ffb86b';el.textContent='Sensor bloqueado: a página não está em contexto seguro. Abra o arquivo pelo app Arquivos usando o Chrome (endereço file://).';}
+    else{el.style.color='#a9bbd8';el.textContent='Sensor de movimento: aguardando… (mova o celular)';}
+  }
+  upd();setInterval(upd,500);
+})();
+})();
+</script>
+</body>
+</html>
