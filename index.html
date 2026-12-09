@@ -34,7 +34,7 @@
   </div>
   <div id="sens" style="font-size:14px;color:#a9bbd8"></div>
   <div id="err"></div>
-  <p style="font-size:12px;color:#8dff6b">Versão 3 · mira nova</p>
+  <p style="font-size:12px;color:#8dff6b">Versão 4 · centralização automática</p>
   <p style="font-size:12px">Dica: toque duas vezes na tela para recentralizar a visão.</p>
 </div>
 <div id="rotate">Gire o celular para o modo paisagem</div>
@@ -113,7 +113,7 @@ const hud=makePanel(512,128,(ctx,w,h,score,time)=>{
 });
 const hudMesh=new THREE.Mesh(new THREE.PlaneGeometry(0.9,0.225),
   new THREE.MeshBasicMaterial({map:hud.tex,transparent:true,depthTest:false,fog:false}));
-hudMesh.position.set(0,0.62,-2);hudMesh.renderOrder=998;camera.add(hudMesh);
+hudMesh.renderOrder=998;scene.add(hudMesh);
 hudMesh.visible=false;
 
 /* ---------- mira (reticle): geometria, sempre visível ---------- */
@@ -123,7 +123,7 @@ const rBase=new THREE.Mesh(new THREE.RingGeometry(0.060,0.075,48),rmat(0xffffff,
 const rDot=new THREE.Mesh(new THREE.CircleGeometry(0.012,20),rmat(0xffffff,1));
 let rProg=new THREE.Mesh(new THREE.RingGeometry(0.058,0.080,48,1,Math.PI/2,-0.01),rmat(0x4de1ff,1));
 [rBase,rDot,rProg].forEach((m,i)=>{m.renderOrder=999+i;reticle.add(m);});
-reticle.position.set(0,0,-1.5);camera.add(reticle);
+scene.add(reticle);
 const retC={redraw(p){
   reticle.remove(rProg);rProg.geometry.dispose();
   p=Math.max(0.001,Math.min(p||0,1));
@@ -264,6 +264,7 @@ async function startSensors(){
   setTimeout(startGenericSensor,1200);
   return denied;
 }
+let autoRecenterAt=0;
 function recenter(){
   yawOffset=null;dragYaw=0;dragPitch=0;
 }
@@ -279,8 +280,8 @@ function updateCameraFromDevice(){
     }
     if(yawOffset===null){
       // yaw atual do aparelho vira a direção "frente"
-      const f=new THREE.Vector3(0,0,-1).applyQuaternion(devQ);
-      yawOffset=Math.atan2(-f.x,-f.z);
+      euler.setFromQuaternion(devQ,'YXZ');
+      yawOffset=euler.y;
     }
     yawQ.setFromAxisAngle(yAxis,-yawOffset);
     camera.quaternion.copy(yawQ).multiply(devQ);
@@ -364,6 +365,11 @@ function frame(){
   const dt=Math.min(clock.getDelta(),0.05),t=clock.elapsedTime;
   updateCameraFromDevice();
   camera.updateMatrixWorld(true);
+  reticle.position.set(0,0,-1.5).applyQuaternion(camera.quaternion).add(camera.position);
+  reticle.quaternion.copy(camera.quaternion);
+  hudMesh.position.set(0,0.62,-2).applyQuaternion(camera.quaternion).add(camera.position);
+  hudMesh.quaternion.copy(camera.quaternion);
+  if(autoRecenterAt&&performance.now()>autoRecenterAt){autoRecenterAt=0;recenter();}
 
   rocks.forEach(r=>{r.rotation.y+=r.userData.spin*dt;r.rotation.x+=r.userData.spin*dt*.6;});
   crystals.forEach(c=>{
@@ -485,6 +491,7 @@ async function enter(wantStereo){
   document.getElementById('intro').style.display='none';
   document.getElementById('hint').textContent=wantStereo?'':'Arraste para olhar · V alterna VR · R recentraliza';
   running=true;resize();clock.start();
+  autoRecenterAt=performance.now()+3500; // 3,5 s para colocar o celular no VR BOX; depois a frente é recentralizada
   setTimeout(()=>{if(!gyroActive){const h=document.getElementById('hint');h.textContent='Sensor de movimento indisponível: arraste o dedo para olhar. Abra o arquivo direto no Chrome e permita "Sensores de movimento" em Configurações do site.';}},2500);
 }
 document.getElementById('go').addEventListener('click',()=>enter(true));
