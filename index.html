@@ -34,7 +34,7 @@
   </div>
   <div id="sens" style="font-size:14px;color:#a9bbd8"></div>
   <div id="err"></div>
-  <p style="font-size:12px;color:#8dff6b">Versão 5 · câmeras simétricas</p>
+  <p style="font-size:12px;color:#8dff6b">Versão 6 · mira no centro</p>
   <p style="font-size:12px">Dica: toque duas vezes na tela para recentralizar a visão.</p>
 </div>
 <div id="rotate">Gire o celular para o modo paisagem</div>
@@ -124,7 +124,7 @@ const rBase=new THREE.Mesh(new THREE.RingGeometry(0.060,0.075,48),rmat(0xffffff,
 const rDot=new THREE.Mesh(new THREE.CircleGeometry(0.012,20),rmat(0xffffff,1));
 let rProg=new THREE.Mesh(new THREE.RingGeometry(0.058,0.080,48,1,Math.PI/2,-0.01),rmat(0x4de1ff,1));
 [rBase,rDot,rProg].forEach((m,i)=>{m.renderOrder=999+i;reticle.add(m);});
-scene.add(reticle);
+reticle.position.z=-0.5;
 const retC={redraw(p){
   reticle.remove(rProg);rProg.geometry.dispose();
   p=Math.max(0.001,Math.min(p||0,1));
@@ -366,8 +366,6 @@ function frame(){
   const dt=Math.min(clock.getDelta(),0.05),t=clock.elapsedTime;
   updateCameraFromDevice();
   camera.updateMatrixWorld(true);
-  reticle.position.set(0,0,-1.5).applyQuaternion(camera.quaternion).add(camera.position);
-  reticle.quaternion.copy(camera.quaternion);
   hudMesh.position.set(0,0.62,-2).applyQuaternion(camera.quaternion).add(camera.position);
   hudMesh.quaternion.copy(camera.quaternion);
   if(autoRecenterAt&&performance.now()>autoRecenterAt){autoRecenterAt=0;recenter();}
@@ -432,7 +430,8 @@ const lensMat=new THREE.ShaderMaterial({
   depthTest:false,depthWrite:false
 });
 const lensScene=new THREE.Scene();
-lensScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),lensMat));
+const lensQuad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),lensMat);lensScene.add(lensQuad);
+lensScene.add(reticle); // mira desenhada em tela, sempre no centro de cada olho
 const lensCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
 renderer.autoClear=false;
 renderer.setClearColor(0x000000,1);
@@ -454,6 +453,7 @@ function render(){
       ec.translateX(i===0?-IPD/2:IPD/2);ec.updateMatrixWorld(true);
     });
     renderer.setRenderTarget(null);renderer.setViewport(0,0,W,H);renderer.clear();
+    lensQuad.visible=true;
     [[eyeL,xL],[eyeR,xR]].forEach(([cam,x])=>{
       renderer.setRenderTarget(rt);renderer.setViewport(0,0,EYE_RES,EYE_RES);renderer.clear();
       renderer.render(scene,cam);
@@ -464,6 +464,8 @@ function render(){
     camera.fov=75;camera.aspect=W/H;camera.updateProjectionMatrix();
     renderer.setRenderTarget(null);renderer.setViewport(0,0,W,H);renderer.clear();
     renderer.render(scene,camera);
+    lensQuad.visible=false;const m=Math.floor(Math.min(W,H)*0.35);
+    renderer.setViewport(Math.floor((W-m)/2),Math.floor((H-m)/2),m,m);renderer.render(lensScene,lensCam);
   }
 }
 function resize(){
